@@ -138,8 +138,11 @@ function makeRepo() {
 	g("checkout", "-q", "-b", "renovate/widget-1.x");
 	writeFileSync(join(dir, "app.yaml"), manifest("1.2.0"));
 	g("commit", "-q", "-am", "update widget to 1.2.0");
+	const head = g("rev-parse", "HEAD").toString().trim();
 	execFileSync("chmod", ["-R", "a+rX", dir]);
-	return { dir, head: g("rev-parse", "HEAD").toString().trim() };
+	// On a runner the checkout belongs to another user than the job's; Git is strict about that.
+	if (process.getuid?.() === 0) execFileSync("chown", ["-R", "12345:12345", dir]);
+	return { dir, head };
 }
 
 async function reviewAndPublish(scenario, extraEnv = {}) {
@@ -234,9 +237,19 @@ test("an unreachable model produces a 'no result' comment, not a failure", async
 	assert.match(state.comments[0].body, /test -f app\.yaml.*passed/, "the validation result is still reported");
 });
 
+test("a fault inside the review is reported in the comment and does not fail the job", async () => {
+	state.comments = [];
+	// A home directory without the agent's files makes the review step fail after the model answered.
+	const { result, log } = await reviewAndPublish("pass", { DEPREVIEW_HOME: mkdtempSync(join(tmpdir(), "depreview-e2e-empty-")) });
+	assert.equal(result.error, "internal");
+	assert.match(log, /::error::depreview: the review failed internally/);
+	assert.match(state.comments[0].body, /no result/);
+	assert.match(state.comments[0].body, /fault in the tool/);
+});
+
 test("credentials left in the checkout stop the review", async () => {
 	const repo = makeRepo();
-	execFileSync("git", ["-C", repo.dir, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic abc"]);
+	execFileSync("git", ["-c", "safe.directory=*", "-C", repo.dir, "config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic abc"]);
 	const env = { PATH: process.env.PATH, DEPREVIEW_LLM_BASE_URL: `${baseUrl}/v1`, DEPREVIEW_LLM_MODEL: "scripted", DEPREVIEW_LLM_API_KEY: "k", DEPREVIEW_OUT: mkdtempSync(join(tmpdir(), "depreview-e2e-out-")) };
 	await assert.rejects(run("node", [CLI, "review", "--repo", repo.dir, "--base", "main"], { env }), (e) => e.code === 2 && /persist-credentials/.test(e.stderr));
 });

@@ -5,8 +5,8 @@
 //   depreview review    run the agent on the checked-out pull request, write result.json
 //   depreview publish   render result.json and create or update the pull request comment
 //
-// Exit codes: 0 whenever the tool did its job, whatever the verdict and even
-// when no review could be made (model down, time-out). 2 for a setup problem
+// Exit codes: 0 whatever the verdict, and also when no review could be made
+// (model down, time-out, a fault inside the review). 2 for a setup problem
 // that needs a human (missing variable, credentials in the checkout). The
 // verdict is never an exit code: this tool is advisory and must not turn a
 // pull request's checks red.
@@ -50,7 +50,16 @@ const warn = (m) => console.error(`::warning::depreview: ${m}`);
 
 async function cmdReview(flags) {
 	const cfg = reviewConfig(process.env, { ...flags, home: process.env.DEPREVIEW_HOME || HOME });
-	const result = await review(cfg, log);
+	let result;
+	try {
+		result = await review(cfg, log);
+	} catch (e) {
+		if (e instanceof ConfigError) throw e;
+		// A fault in the tool is reported in the comment ("no result"), not by failing the job.
+		console.error(e);
+		console.error(`::error::depreview: the review failed internally: ${String(e?.message ?? e).split("\n")[0]}`);
+		return;
+	}
 	if (result.review) log(`verdict ${result.review.verdict} (risk ${result.review.risk}, confidence ${result.review.confidence}) after ${result.agent.turns} turns, ${result.seconds} s`);
 	else warn(`no review: ${result.error}${result.detail ? ` (${result.detail})` : ""}`);
 	log(`result written to ${join(cfg.out, "result.json")}`);
