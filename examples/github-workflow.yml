@@ -1,0 +1,51 @@
+# Advisory review of Renovate pull requests with depreview, on GitHub Actions.
+# Copy to .github/workflows/depreview.yml.
+#
+# NOT TESTED. depreview has only been run against Gitea. The API calls it makes
+# are the same on GitHub, but nobody has run this file.
+#
+# The local model must be reachable from the runner, which in practice means a
+# self-hosted runner on the same network.
+name: Dependency review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: depreview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    if: startsWith(github.head_ref, 'renovate/')
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 45
+    container:
+      image: ghcr.io/you/depreview:0.1.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Check out the pull request's own commit, not GitHub's merge commit,
+          # so the reviewed commit is the one the comment names.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Review
+        env:
+          DEPREVIEW_LLM_BASE_URL: https://llm.example.com/openai/v1
+          DEPREVIEW_LLM_MODEL: vllm/your-model
+          DEPREVIEW_LLM_API_KEY: ${{ secrets.DEPREVIEW_LLM_API_KEY }}
+          DEPREVIEW_VALIDATE_CMD: sh scripts/validate.sh
+        run: depreview review
+
+      - name: Publish
+        if: always()
+        env:
+          DEPREVIEW_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: depreview publish

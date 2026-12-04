@@ -1,0 +1,51 @@
+# Advisory review of Renovate pull requests with depreview.
+# Copy to .gitea/workflows/depreview.yml in the repository Renovate updates.
+#
+# Needs, in that repository's Actions settings:
+#   secret DEPREVIEW_LLM_API_KEY   a key for the local model gateway, limited to the review model
+#   secret DEPREVIEW_TOKEN         an access token of a bot user that may comment (write:issue, read:repository)
+#
+# Do not make this job a required status check: it is advisory, and it ends
+# green whatever the verdict.
+name: Dependency review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: depreview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Only Renovate's branches. A pull request from anyone else never starts the agent.
+    if: startsWith(github.head_ref, 'renovate/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      # Pin a version or a digest; the image holds the reviewer and its rules.
+      image: git.example.com/you/depreview:0.1.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The review needs the base commit, and must not find a token in .git/config.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Review
+        env:
+          DEPREVIEW_LLM_BASE_URL: https://llm.example.com/openai/v1
+          DEPREVIEW_LLM_MODEL: vllm/your-model
+          DEPREVIEW_LLM_API_KEY: ${{ secrets.DEPREVIEW_LLM_API_KEY }}
+          # Optional: the command that renders and checks the repository. Its
+          # result is given to the reviewer as a fact.
+          DEPREVIEW_VALIDATE_CMD: sh scripts/validate.sh
+        run: depreview review
+
+      # A separate step, so the token below never shares a process with the agent.
+      - name: Publish
+        if: always()
+        env:
+          DEPREVIEW_TOKEN: ${{ secrets.DEPREVIEW_TOKEN }}
+        run: depreview publish
