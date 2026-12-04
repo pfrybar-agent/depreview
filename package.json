@@ -1,0 +1,13 @@
+{
+  "name": "depreview",
+  "version": "0.1.0",
+  "description": "Advisory review of dependency-upgrade pull requests with a local model, built on Pi",
+  "private": true,
+  "type": "module",
+  "bin": { "depreview": "bin/depreview.mjs" },
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test test/e2e/*.test.mjs"
+  }
+}
