@@ -1,0 +1,48 @@
+# Tests the reviewer and builds its image. Lives in .github/workflows so that
+# both Gitea Actions and GitHub Actions pick it up.
+#
+# The runner must be able to run Docker (on Gitea: an act_runner with the
+# Docker socket available to jobs).
+#
+# To push the image, set the repository variable REGISTRY_IMAGE (for example
+# git.example.com/you/depreview) and the secrets REGISTRY_USER and
+# REGISTRY_TOKEN. Without them the image is built and tested but not pushed.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unit and end-to-end tests (real Pi agent, scripted model)
+        run: docker build --target test .
+
+      - name: Build the image
+        run: docker build -t depreview:ci .
+
+      - name: Push the image
+        if: github.event_name == 'push' && vars.REGISTRY_IMAGE != ''
+        env:
+          IMAGE: ${{ vars.REGISTRY_IMAGE }}
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login "${IMAGE%%/*}" -u "$REGISTRY_USER" --password-stdin
+          # A v* tag publishes that version; main publishes "edge".
+          case "$GITHUB_REF" in
+            refs/tags/v*) tag=${GITHUB_REF#refs/tags/v} ;;
+            *) tag=edge ;;
+          esac
+          docker tag depreview:ci "$IMAGE:$tag"
+          docker push "$IMAGE:$tag"

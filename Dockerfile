@@ -3,6 +3,7 @@
 #
 #   docker build -t depreview .                  # with the Flux validation tools
 #   docker build -t depreview --target base .    # reviewer only
+#   docker build --target test .                 # run the unit and end-to-end tests
 #
 # The image runs as root on purpose. "depreview review" drops to the
 # unprivileged "reviewer" user for everything that touches the pull request
@@ -32,6 +33,12 @@ RUN chmod -R a+rX /opt/depreview \
 
 ENV DEPREVIEW_HOME=/opt/depreview
 CMD ["depreview", "--help"]
+
+
+# The test suite, run against the image's own Pi: docker build --target test .
+FROM base AS test
+COPY test /opt/depreview/test
+RUN cd /opt/depreview && node --test test/*.test.mjs && node --test test/e2e/*.test.mjs
 
 
 # Each tool's release tag and the SHA-256 its download is checked against.

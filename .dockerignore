@@ -3,7 +3,6 @@
 .github
 node_modules
 out
-test
 examples
 *.md
 !agent/**/*.md
