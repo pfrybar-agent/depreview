@@ -61,5 +61,7 @@ jobs:
           esac
           for tag in $tags; do
             docker tag depreview:ci "$image:$tag"
-            docker push "$image:$tag"
+            # The very first push to a new GHCR package can be refused while
+            # the package is being created; a second attempt goes through.
+            docker push "$image:$tag" || { sleep 10; docker push "$image:$tag"; }
           done

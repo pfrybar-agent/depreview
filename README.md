@@ -97,7 +97,15 @@ A local model is slow, so the number of model turns depends on the size of the u
 
 ## Setup
 
-### 1. Build and publish the image
+### 1. Get the image
+
+A prebuilt image is published from this repository's `main` branch:
+
+```
+ghcr.io/pfrybar-agent/depreview:edge
+```
+
+`edge` moves with every commit. Pin it by digest, or build your own:
 
 ```sh
 docker build -t git.example.com/you/depreview:0.1.0 .
@@ -106,7 +114,7 @@ docker push git.example.com/you/depreview:0.1.0
 
 The default image includes `flate`, `kubeconform` and `yq` for validating a Flux repository. `--target base` builds the reviewer alone; add your own tools on top of it if your validation command needs others.
 
-`.github/workflows/ci.yml` builds, tests and optionally pushes the image; see the comments at its top.
+`.github/workflows/ci.yml` tests, builds and pushes the image. On GitHub it pushes to the repository's own package (`ghcr.io/<owner>/<repository>`) with the job's token, so a fork publishes its own image without any setup. On Gitea, or for another registry, it needs a variable and two secrets; see the comments at its top. A `v*` tag publishes that version and `latest`.
 
 ### 2. Create two credentials
 
