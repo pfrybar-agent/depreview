@@ -4,9 +4,15 @@
 # The runner must be able to run Docker (on Gitea: an act_runner with the
 # Docker socket available to jobs).
 #
-# To push the image, set the repository variable REGISTRY_IMAGE (for example
-# git.example.com/you/depreview) and the secrets REGISTRY_USER and
-# REGISTRY_TOKEN. Without them the image is built and tested but not pushed.
+# On GitHub the image is pushed to the repository's own package,
+# ghcr.io/<owner>/<repository>, with the job's own token: nothing to set up.
+# Elsewhere (Gitea), or to use another registry, set the repository variable
+# REGISTRY_IMAGE (for example git.example.com/you/depreview) and the secrets
+# REGISTRY_USER and REGISTRY_TOKEN. Without either, the image is built and
+# tested but not pushed.
+#
+# A push to main publishes the tag "edge". A v* tag publishes that version
+# and "latest".
 name: CI
 
 on:
@@ -22,6 +28,9 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -29,20 +38,28 @@ jobs:
         run: docker build --target test .
 
       - name: Build the image
-        run: docker build -t depreview:ci .
+        # The source label links the package to this repository.
+        run: |
+          docker build -t depreview:ci \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
 
       - name: Push the image
-        if: github.event_name == 'push' && vars.REGISTRY_IMAGE != ''
+        if: github.event_name == 'push' && (vars.REGISTRY_IMAGE != '' || github.server_url == 'https://github.com')
         env:
-          IMAGE: ${{ vars.REGISTRY_IMAGE }}
+          REGISTRY_IMAGE: ${{ vars.REGISTRY_IMAGE }}
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          JOB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "$REGISTRY_TOKEN" | docker login "${IMAGE%%/*}" -u "$REGISTRY_USER" --password-stdin
-          # A v* tag publishes that version; main publishes "edge".
+          # Registry image names are lower case.
+          image=${REGISTRY_IMAGE:-ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')}
+          echo "${REGISTRY_TOKEN:-$JOB_TOKEN}" | docker login "${image%%/*}" -u "${REGISTRY_USER:-$GITHUB_ACTOR}" --password-stdin
           case "$GITHUB_REF" in
-            refs/tags/v*) tag=${GITHUB_REF#refs/tags/v} ;;
-            *) tag=edge ;;
+            refs/tags/v*) tags="${GITHUB_REF#refs/tags/v} latest" ;;
+            *) tags=edge ;;
           esac
-          docker tag depreview:ci "$IMAGE:$tag"
-          docker push "$IMAGE:$tag"
+          for tag in $tags; do
+            docker tag depreview:ci "$image:$tag"
+            docker push "$image:$tag"
+          done
