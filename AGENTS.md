@@ -16,8 +16,9 @@ lib/render.mjs           result.json -> Markdown comment, with escaping
 lib/forge.mjs            Gitea/GitHub REST calls for the comment
 lib/releases.mjs         GitHub releases client behind the release_notes tools
 lib/image-source.mjs     OCI label lookup behind the image_source tool
+lib/websearch.mjs        Keenable client behind the web_search and web_fetch tools
 lib/versions.mjs         version parsing and comparison
-agent/extension.ts       Pi extension: the four tools and the guards (turn budget, read-only)
+agent/extension.ts       Pi extension: the research tools, submit_review and the guards (turn budget, read-only)
 agent/prompts/reviewer.md   review method and verdict policy for the model
 agent/skills/*/SKILL.md     per-ecosystem checklists, loaded as Pi skills
 examples/                workflows to copy into the repository being reviewed
@@ -77,7 +78,7 @@ This tool feeds untrusted text to a model that can run shell commands. These inv
 4. **Verdict rules live in `lib/contract.mjs`, not in the prompt.** The prompt explains; the contract enforces. A failed or missing review is never rendered as a pass.
 5. **The exit code never carries the verdict.** The job must end green for `PASS`, `FAIL`, `INCONCLUSIVE` and "no result" alike, or it would interfere with merging.
 6. **Read-only tools only.** `write` and `edit` are not offered to the model, and the tool list in `lib/runner.mjs` is an allowlist.
-7. **Local model only.** One OpenAI-compatible endpoint from `DEPREVIEW_LLM_BASE_URL`. Do not add hosted-model providers or fallbacks.
+7. **Local model only.** One OpenAI-compatible endpoint from `DEPREVIEW_LLM_BASE_URL`. Do not add hosted-model providers or fallbacks. This covers the research tools too: `lib/websearch.mjs` asks Keenable for search results and page text only, never for generated answers (`disable_cards`, no `prompt` on fetch).
 
 Policy that is deliberately **lenient**: upgrades of stateful workloads are not treated more strictly than others. `lib/context.mjs` detects them only to add a reminder line to the comment. Do not add contract rules that fail or downgrade a review because a workload has persistent data.
 

@@ -4,6 +4,9 @@
  * - release_notes / release_note / image_source: research tools. They make
  *   "read every release in the range" one call, and let the harness record
  *   which releases were actually served.
+ * - web_search / web_fetch: search and page reading through Keenable, for
+ *   what release notes do not answer. Offered unless the harness turned web
+ *   search off, and capped per review.
  * - submit_review: the only way to finish. Its schema is the review contract;
  *   the verdict is checked against the review's own evidence before it is
  *   accepted (lib/contract.mjs).
@@ -20,15 +23,18 @@ import { Type } from "typebox";
 import { IMPACTS, KINDS, LEVELS, OUTCOMES, UPDATE_TYPES, VERDICTS, checkRules, downgrade, validateShape } from "../lib/contract.mjs";
 import { imageSource } from "../lib/image-source.mjs";
 import { releaseNote, releaseNotesRange } from "../lib/releases.mjs";
+import { webFetch, webSearch } from "../lib/websearch.mjs";
 
 const MAX_REJECTIONS = 3;
 const MAX_NUDGES = 2;
+const MAX_WEB_CALLS = 20; // searches and page fetches together, per review
+const WEB_ENABLED = process.env.DEPREVIEW_WEB_SEARCH === "1";
 
 const facts = JSON.parse(process.env.DEPREVIEW_FACTS || "{}") as { budget?: number; validation?: { exitCode: number; timedOut: boolean } | null };
 const budget = facts.budget ?? 20;
 
 // What the harness observed, written next to the review.
-const observed = { releasesFetched: [] as { repo: string; tags: string[]; truncated: string[] }[], rejected: 0 };
+const observed = { releasesFetched: [] as { repo: string; tags: string[]; truncated: string[] }[], rejected: 0, web: { searches: [] as string[], fetched: [] as string[] } };
 let turn = 0;
 let nudges = 0;
 let submitted = false;
@@ -84,6 +90,52 @@ const imageSourceTool = defineTool({
 	parameters: Type.Object({ image: Type.String({ description: "Image reference with tag, e.g. getmeili/meilisearch:v1.59.0 or ghcr.io/org/app:1.2.3" }) }),
 	async execute(_id, p) {
 		return text(JSON.stringify(await imageSource(p.image), null, 2));
+	},
+});
+
+function webAllowance() {
+	if (observed.web.searches.length + observed.web.fetched.length >= MAX_WEB_CALLS) {
+		throw new Error(`The limit of ${MAX_WEB_CALLS} web searches and page fetches for one review is used up. Work with what you have and list what is missing under not_verified.`);
+	}
+}
+
+const webSearchTool = defineTool({
+	name: "web_search",
+	label: "Web search",
+	description:
+		"Search the web. Use it for what release_notes cannot answer: a project whose changelog is not in GitHub releases, a migration or upgrade guide, " +
+		"a known issue with a version, or which version of this dependency another application supports. Returns titles, URLs and short excerpts; read a result with web_fetch before citing it.",
+	promptSnippet: "Search the web for changelogs, upgrade guides and compatibility information",
+	parameters: Type.Object({
+		query: Type.String({ description: "A few specific words, e.g. 'karakeep supported meilisearch version'. Quotes force an exact phrase." }),
+		site: Type.Optional(Type.String({ description: "Limit results to one site, e.g. 'docs.meilisearch.com' or 'github.com/karakeep-app'" })),
+		published_after: Type.Optional(Type.String({ description: "Only pages published after this date (YYYY-MM-DD) or within a period such as '6mo'" })),
+		max_results: Type.Optional(Type.Integer({ description: "1 to 15, default 6" })),
+	}),
+	async execute(_id, p) {
+		webAllowance();
+		const r = await webSearch({ query: p.query, site: p.site, publishedAfter: p.published_after, maxResults: p.max_results });
+		observed.web.searches.push(p.query.slice(0, 200));
+		return text(r.text);
+	},
+});
+
+const webFetchTool = defineTool({
+	name: "web_fetch",
+	label: "Read a web page",
+	description:
+		"Read one public web page as Markdown: a changelog, a documentation page, an upgrade guide, a compose file. Long pages come in parts; the reply says how to get the next part. " +
+		"For GitHub release notes use release_notes instead.",
+	promptSnippet: "Read a public web page as Markdown",
+	parameters: Type.Object({
+		url: Type.String({ description: "Full http or https URL" }),
+		offset: Type.Optional(Type.Integer({ description: "Character offset for long pages, default 0" })),
+	}),
+	async execute(_id, p) {
+		webAllowance();
+		const r = await webFetch({ url: p.url, offset: p.offset ?? 0 });
+		observed.web.fetched.push(r.url.slice(0, 500));
+		return text(r.text);
 	},
 });
 
@@ -175,6 +227,10 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool(releaseNotes);
 	pi.registerTool(releaseNoteTool);
 	pi.registerTool(imageSourceTool);
+	if (WEB_ENABLED) {
+		pi.registerTool(webSearchTool);
+		pi.registerTool(webFetchTool);
+	}
 	pi.registerTool(submitReview);
 
 	pi.on("turn_start", async () => {

@@ -63,7 +63,18 @@ What the agent gets:
 | `image_source` | Reads an image's OCI labels from its registry to find the source repository. |
 | `release_notes` | Returns the notes of **every** release between two versions of a GitHub repository, so intermediate releases cannot be skipped. |
 | `release_note` | One release's notes in full, when the range view shortened it. |
+| `web_search` | Searches the web through [Keenable](https://keenable.ai), for what release notes do not answer: a changelog kept outside GitHub, an upgrade guide, which version of a dependency another application supports. |
+| `web_fetch` | Reads one public page as Markdown, also through Keenable. |
 | `submit_review` | Records the review. The only way to finish. |
+
+### Web search
+
+`web_search` and `web_fetch` are on by default and need no key: without one they use Keenable's shared limit, which is counted per IP address. Set `DEPREVIEW_KEENABLE_API_KEY` to use your own allowance, or `DEPREVIEW_WEB_SEARCH=off` to remove both tools.
+
+- A review may make 20 searches and page fetches together. The comment's footer says how many it made, and `result.json` lists the pages it read.
+- Pages are fetched by Keenable's servers, not by the runner, and Keenable refuses private and internal addresses.
+- Only search and plain fetch are used. Keenable's generated answers are switched off, so the local model stays the only model in a review.
+- Search queries and fetched URLs leave your network and are logged by Keenable. They are written by the model from what it reads in the repository, so treat them as you would any outbound request from the reviewer.
 
 ### Verdicts are checked in code
 
@@ -140,7 +151,9 @@ All settings are environment variables.
 | `DEPREVIEW_MAX_TURNS` | by update size | Fixed turn budget, overriding the table above |
 | `DEPREVIEW_PASS_ENV` | none | Comma-separated names of variables to pass through to the validation command and the agent. Everything else is withheld. |
 | `DEPREVIEW_RESEARCH_GITHUB_TOKEN` | none | A GitHub token with **no** scopes, used to read public release notes. Without it GitHub allows 60 requests an hour per address. The agent can read this token, which is why it must have no scopes. |
-| `DEPREVIEW_MCP_URL`, `DEPREVIEW_MCP_TOKEN` | none | An optional MCP server (streamable HTTP) with extra research tools, for example web search |
+| `DEPREVIEW_WEB_SEARCH` | on | `off` removes the `web_search` and `web_fetch` tools |
+| `DEPREVIEW_KEENABLE_API_KEY` | none | A Keenable key, for your own rate limit and allowance instead of the shared keyless one. The agent can read this key. |
+| `DEPREVIEW_MCP_URL`, `DEPREVIEW_MCP_TOKEN` | none | An optional MCP server (streamable HTTP) with extra research tools. Untested. |
 | `DEPREVIEW_ALLOW_GIT_CREDENTIALS` | unset | `1` runs even though the checkout holds Git credentials |
 | `DEPREVIEW_OUT` | `$RUNNER_TEMP/depreview` | Where `result.json`, `events.jsonl` and `agent.stderr` are written |
 
@@ -173,14 +186,14 @@ Everything the agent reads is untrusted: the pull request description, the repos
 | No forge token near the agent | The token exists only in the publish step, a different process that starts after the agent and its children are killed. |
 | No cluster access | The image has no kubeconfig and the job is given none. |
 | No Git credentials | The agent works in a fresh copy that holds only the two commits. depreview refuses to start if the checkout carries credentials. |
-| No other secrets | The validation command and the agent run as an unprivileged user (uid 10001) with a clean environment: `PATH`, `HOME`, and for the agent the model key and the optional research token. Other variables of the job reach them only if you name them in `DEPREVIEW_PASS_ENV`. |
+| No other secrets | The validation command and the agent run as an unprivileged user (uid 10001) with a clean environment: `PATH`, `HOME`, and for the agent the model key and the optional research token and Keenable key. Other variables of the job reach them only if you name them in `DEPREVIEW_PASS_ENV`. |
 | No lasting processes | Everything the unprivileged user started is killed when the review step ends. |
 | A hijacked verdict is bounded | `PASS` still has to satisfy the rules in code, and a failed validation cannot be passed. The comment is rendered from typed fields with Markdown, HTML, `@mentions` and issue references neutralised. |
 | A stale review is not posted | Publish compares the reviewed commit with the pull request's head. |
 
 What is **not** protected:
 
-- **Network egress.** The agent can reach the internet and anything else the CI runner can reach. It could send what it can see (the repository's contents, the model key and the research token) to another host. Restrict the runner's network if that matters; the reviewer needs the model endpoint, `api.github.com`, container registries and whatever your validation command downloads.
+- **Network egress.** The agent can reach the internet and anything else the CI runner can reach. It could send what it can see (the repository's contents, the model key, the research token and the Keenable key) to another host, or put it in a search query. Restrict the runner's network if that matters; the reviewer needs the model endpoint, `api.github.com`, `api.keenable.ai`, container registries and whatever your validation command downloads.
 - **The model key.** See above: scope it narrowly.
 - **A wrong verdict.** The rules stop verdicts the evidence contradicts. They cannot tell whether the model read the notes carefully. That is why the output is a comment and not a status.
 - **The write-command filter** on `bash` is a guard against mistakes, not a sandbox. The real protection is that the agent holds no credentials.
@@ -194,8 +207,9 @@ What is **not** protected:
 ## Limitations
 
 - Comment only. No commit status, no approval, no merge decision.
-- Local model only by design: one OpenAI-compatible endpoint, no fallback to a hosted model.
-- `release_notes` reads GitHub releases. Projects that publish notes elsewhere are left to the model to find with `bash`, which works less reliably.
+- Local model only by design: one OpenAI-compatible endpoint, no fallback to a hosted model. Web search is a search index, not a model.
+- `release_notes` reads GitHub releases. For projects that publish notes elsewhere the model has to find them with `web_search`, and nothing checks that it read every version in between.
+- Web search depends on one outside service. When it is rate limited or down, the tools return an error and the review carries on without them.
 - Tested against Gitea 1.25 with a simulated Actions job. Not yet run on a real Gitea Actions runner, and not at all on GitHub.
 - Renovate's reaction to this job (waiting while it runs, automerging when it is green) is expected behaviour, not something tested here.
 
@@ -207,10 +221,11 @@ With a 27B model served by vLLM behind an OpenAI-compatible gateway, in a contai
 | --- | --- | --- | --- | --- | --- |
 | Traefik chart 40.3.0 → 43.0.0, validation fails | `FAIL` | 262 s | 4 of 32 | 62k | Named the renamed values key and the lines that set it; all 26 releases served |
 | Meilisearch image v1.56.1 → v1.59.0 in a StatefulSet, no validation command | `PASS` | 149 s | 4 of 20 | 46k | Found the source repository from the image labels; all 4 releases served; backup suggested |
+| The same Meilisearch change, with web search | `PASS` | 137 s | 5 of 20 | 56k | One search and one page read: found the application's own upgrade guide for this dependency and checked the manifest against it. Comment rendered with `--dry-run`, not posted. |
 
-Both verdicts match what the release notes say. Two cases show the pipeline works; they do not measure how often the model is right.
+The verdicts match what the release notes say. Three runs show the pipeline works; they do not measure how often the model is right.
 
-The automated tests cover the rest with a scripted model: verdicts rejected by the rules, a model that answers in prose, blocked write commands, the turn budget, an unreachable model, a stale pull request, a checkout owned by another user and credentials left in the checkout.
+The automated tests cover the rest with a scripted model: verdicts rejected by the rules, a model that answers in prose, blocked write commands, the turn budget, an unreachable model, a stale pull request, a checkout owned by another user, credentials left in the checkout, and web search with a key, without one and switched off.
 
 ## Development
 

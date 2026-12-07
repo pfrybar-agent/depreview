@@ -58,6 +58,10 @@ const SCENARIOS = {
 		"The upgrade looks fine to me.",
 		[["submit_review", review({ verdict: "INCONCLUSIVE", releases_reviewed: [], upstream_changes: [], not_verified: ["Release notes were not read"] })]],
 	],
+	web: [
+		[["web_search", { query: "widget 1.2 upgrade guide", site: "example.com" }], ["web_fetch", { url: "https://example.com/widget/upgrading" }]],
+		[["submit_review", review()]],
+	],
 	guards: [
 		[["bash", { command: "git push origin HEAD" }]],
 		[["bash", { command: "ls" }]],
@@ -65,7 +69,7 @@ const SCENARIOS = {
 	],
 };
 
-const state = { scenario: "pass", tools: [], comments: [], posted: 0, patched: 0, headSha: "" };
+const state = { scenario: "pass", tools: [], comments: [], posted: 0, patched: 0, headSha: "", keenable: [] };
 let callId = 0;
 
 function modelReply(body) {
@@ -103,6 +107,12 @@ before(async () => {
 				res.writeHead(200, { "content-type": "text/event-stream" });
 				for (const c of reply.sse) res.write(`data: ${JSON.stringify(c)}\n\n`);
 				return res.end("data: [DONE]\n\n");
+			}
+			// A stand-in for Keenable, so no test searches the real web.
+			if (url.pathname.startsWith("/keenable/v1/")) {
+				state.keenable.push({ path: url.pathname.slice("/keenable".length), key: req.headers["x-api-key"] ?? null, title: req.headers["x-keenable-title"] ?? null, body: JSON.parse(raw) });
+				if (url.pathname.includes("/search")) return json({ query: "q", mode: "pro", results: [{ title: "Upgrading widget", url: "https://example.com/widget/upgrading", snippet: "Excerpt about upgrading to 1.2", description: "" }] });
+				return json({ results: [{ url: "https://example.com/widget/upgrading", title: "Upgrading widget", content: "Page text: 1.2 needs no manual steps.", total_chars: 36 }] });
 			}
 			if (url.pathname === "/gh/repos/acme/widget/releases") return json(url.searchParams.get("page") === "1" ? RELEASES : []);
 			if (url.pathname === "/api/v1/repos/acme/infra/pulls/7") return json({ number: 7, head: { sha: state.headSha } });
@@ -159,6 +169,7 @@ async function reviewAndPublish(scenario, extraEnv = {}) {
 		DEPREVIEW_LLM_API_KEY: "model-key",
 		DEPREVIEW_LLM_WAIT_SECONDS: "30",
 		DEPREVIEW_GITHUB_API: `${baseUrl}/gh`,
+		DEPREVIEW_KEENABLE_API: `${baseUrl}/keenable`,
 		DEPREVIEW_VALIDATE_CMD: "test -f app.yaml",
 		DEPREVIEW_TIMEOUT: "120",
 		GITHUB_REPOSITORY: "acme/infra",
@@ -174,7 +185,7 @@ async function reviewAndPublish(scenario, extraEnv = {}) {
 test("a review is researched, recorded and published as one comment", { skip: !hasPi && "pi is not installed" }, async () => {
 	state.comments = [];
 	const { result, events, repo } = await reviewAndPublish("pass");
-	for (const tool of ["bash", "read", "release_notes", "release_note", "image_source", "submit_review"]) assert.ok(state.tools.includes(tool), `the model is offered ${tool}`);
+	for (const tool of ["bash", "read", "release_notes", "release_note", "image_source", "web_search", "web_fetch", "submit_review"]) assert.ok(state.tools.includes(tool), `the model is offered ${tool}`);
 	assert.ok(!state.tools.includes("write") && !state.tools.includes("edit"), "the model is not offered tools that change files");
 	assert.equal(result.review.verdict, "PASS");
 	assert.equal(result.sha, repo.head);
@@ -191,6 +202,31 @@ test("a review is researched, recorded and published as one comment", { skip: !h
 	await reviewAndPublish("pass");
 	assert.equal(state.comments.length, 1);
 	assert.ok(state.patched >= 1);
+});
+
+test("web search and page reading go through Keenable and are counted in the comment", { skip: !hasPi && "pi is not installed" }, async () => {
+	Object.assign(state, { comments: [], keenable: [] });
+	const { result, events } = await reviewAndPublish("web");
+	assert.deepEqual(state.keenable.map((k) => [k.path, k.key, k.title]), [["/v1/search/public", null, "depreview"], ["/v1/fetch/public", null, "depreview"]]);
+	assert.equal(state.keenable[0].body.disable_cards, true, "no generated answers: the only model is the local one");
+	assert.match(events, /Excerpt about upgrading to 1\.2/, "the search results reached the model");
+	assert.match(events, /Page text: 1\.2 needs no manual steps/, "the page reached the model");
+	assert.deepEqual(result.agent.web, { searches: 1, fetched: ["https://example.com/widget/upgrading"] });
+	assert.match(state.comments[0].body, /1 web search · 1 web page read/);
+
+	// With a key the keyed paths are used.
+	state.keenable = [];
+	await reviewAndPublish("web", { DEPREVIEW_KEENABLE_API_KEY: "keen_e2e" });
+	assert.deepEqual(state.keenable.map((k) => [k.path, k.key]), [["/v1/search", "keen_e2e"], ["/v1/fetch", "keen_e2e"]]);
+});
+
+test("web search can be switched off", { skip: !hasPi && "pi is not installed" }, async () => {
+	Object.assign(state, { comments: [], keenable: [] });
+	const { result } = await reviewAndPublish("pass", { DEPREVIEW_WEB_SEARCH: "off" });
+	assert.ok(!state.tools.includes("web_search") && !state.tools.includes("web_fetch"));
+	assert.ok(state.tools.includes("release_notes"));
+	assert.equal(result.review.verdict, "PASS");
+	assert.equal(state.keenable.length, 0);
 });
 
 test("a verdict the evidence does not allow is rejected until it is fixed", { skip: !hasPi && "pi is not installed" }, async () => {
